@@ -95,7 +95,7 @@ class CasperMCPClient:
             async with streamable_http_client(
                 url=self.url,
                 http_client=http_client,
-            ) as (read_stream, write_stream):
+            ) as (read_stream, write_stream, _):
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
                     yield session
