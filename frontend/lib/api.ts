@@ -8,6 +8,8 @@ import type {
   ModelOption,
   SeedResponse,
   SwarmHealth,
+  WorkflowListItem,
+  WorkflowDefinition,
   WorkflowRun,
   WorkflowRunCreateInput,
   WorkflowRunSummary,
@@ -35,12 +37,16 @@ async function request<T>(path: string, init?: RequestInitWithBody): Promise<T> 
     try {
       const payload = (await response.json()) as { detail?: string };
       if (payload.detail) {
-        detail = payload.detail;
+        detail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail);
       }
     } catch {
       detail = response.statusText || detail;
     }
     throw new Error(detail);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
   }
 
   return (await response.json()) as T;
@@ -57,6 +63,33 @@ export const api = {
   listModels: () => request<ModelOption[]>("/swarm/models"),
   listTemplates: () => request<WorkflowTemplate[]>("/swarm/templates"),
   getTemplate: (templateId: string) => request<WorkflowTemplate>(`/swarm/templates/${templateId}`),
+  listWorkflows: () => request<WorkflowListItem[]>("/swarm/workflows"),
+  getWorkflow: (workflowId: string) => request<WorkflowListItem>(`/swarm/workflows/${workflowId}`),
+  createWorkflow: (payload: {
+    name: string;
+    description?: string;
+    id?: string;
+    definition: WorkflowDefinition;
+  }) =>
+    request<WorkflowListItem>("/swarm/workflows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateWorkflow: (
+    workflowId: string,
+    payload: { name?: string; description?: string; definition: WorkflowDefinition },
+  ) =>
+    request<WorkflowListItem>(`/swarm/workflows/${workflowId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteWorkflow: (workflowId: string) =>
+    request<void>(`/swarm/workflows/${workflowId}`, { method: "DELETE" }),
+  duplicateTemplate: (templateId: string, name?: string) =>
+    request<WorkflowListItem>(`/swarm/workflows/from-template/${templateId}`, {
+      method: "POST",
+      body: JSON.stringify({ name: name ?? null }),
+    }),
   createRun: (payload: WorkflowRunCreateInput) =>
     request<WorkflowRun>("/swarm/runs", {
       method: "POST",

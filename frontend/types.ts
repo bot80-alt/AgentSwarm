@@ -1,6 +1,13 @@
-export type WorkflowNodeStatus = "pending" | "running" | "completed" | "failed";
+export type WorkflowNodeStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "skipped";
 export type WorkflowRunStatus = "pending" | "running" | "completed" | "failed";
 export type ExecutionMode = "parallel" | "serial";
+export type WorkflowSource = "builtin" | "custom";
 
 export type WorkflowNodeTopology = {
   id: string;
@@ -26,6 +33,49 @@ export type WorkflowTopology = {
   edges: WorkflowEdge[];
 };
 
+export type WorkflowInputField = {
+  key: string;
+  label: string;
+  default: string;
+  required: boolean;
+};
+
+export type WorkflowDefinitionNode = {
+  id: string;
+  name: string;
+  persona: string;
+  task: string;
+  dependencies: string[];
+  input_keys: string[];
+  output_key: string;
+  tools: string[];
+  model: string;
+  execution_mode: ExecutionMode;
+  position?: { x: number; y: number } | null;
+};
+
+export type WorkflowDefinition = {
+  name: string;
+  nodes: WorkflowDefinitionNode[];
+  edges: WorkflowEdge[];
+  input_schema: WorkflowInputField[];
+  final_output_key: string;
+  default_mcp_workspace?: string | null;
+};
+
+export type WorkflowListItem = {
+  id: string;
+  name: string;
+  description: string;
+  source: WorkflowSource;
+  final_output_key: string;
+  input_schema: WorkflowInputField[];
+  topology: WorkflowTopology;
+  definition?: WorkflowDefinition | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
 export type WorkflowTemplate = {
   id: string;
   name: string;
@@ -45,6 +95,8 @@ export type ModelOption = {
 
 export type EditableNodeConfig = {
   node_id: string;
+  name: string;
+  output_key: string;
   task: string;
   persona: string;
   model: string;
@@ -73,10 +125,12 @@ export type WorkflowNodeRun = {
 export type WorkflowRun = {
   id: number;
   template_id: string;
+  workflow_id?: string | null;
   product: string;
   target_audience: string;
   brand_voice: string;
   mcp_workspace: string | null;
+  inputs?: Record<string, string>;
   status: WorkflowRunStatus;
   elapsed_seconds: number | null;
   final_output_key: string | null;
@@ -89,6 +143,7 @@ export type WorkflowRun = {
 export type WorkflowRunSummary = {
   id: number;
   template_id: string;
+  workflow_id?: string | null;
   product: string;
   status: WorkflowRunStatus;
   elapsed_seconds: number | null;
@@ -96,12 +151,22 @@ export type WorkflowRunSummary = {
 };
 
 export type WorkflowRunCreateInput = {
-  template_id: string;
-  product: string;
-  target_audience: string;
-  brand_voice: string;
+  workflow_id?: string | null;
+  template_id?: string | null;
+  inputs?: Record<string, string>;
+  product?: string | null;
+  target_audience?: string | null;
+  brand_voice?: string | null;
   mcp_workspace?: string | null;
-  nodes: EditableNodeConfig[];
+  nodes: Array<{
+    node_id: string;
+    task: string;
+    persona: string;
+    model: string;
+    execution_mode: ExecutionMode;
+    tools: string[];
+  }>;
+  definition?: WorkflowDefinition | null;
 };
 
 export type SwarmHealth = {

@@ -17,7 +17,7 @@ const NODE_HEIGHT = 72;
 export function topologyToFlow(
   topology: WorkflowTopology,
   nodeStatus: Record<string, WorkflowNodeStatus>,
-  nodeMeta: Record<string, { model: string; execution_mode: ExecutionMode }>,
+  nodeMeta: Record<string, { model: string; execution_mode: ExecutionMode; label?: string }>,
   selectedNodeId: string | null,
 ): { nodes: Node<AgentNodeData>[]; edges: Edge[] } {
   const graph = new dagre.graphlib.Graph();
@@ -45,7 +45,7 @@ export function topologyToFlow(
         y: position.y - NODE_HEIGHT / 2,
       },
       data: {
-        label: node.name,
+        label: nodeMeta[node.id]?.label ?? node.name,
         model: meta?.model ?? node.model,
         executionMode: meta?.execution_mode ?? node.execution_mode,
         status: nodeStatus[node.id] ?? "pending",

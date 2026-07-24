@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -170,15 +171,6 @@ class ModelOptionRead(BaseModel):
     provider: str
 
 
-class WorkflowRunCreate(BaseModel):
-    template_id: str = Field(min_length=1)
-    product: str = Field(min_length=1)
-    target_audience: str = Field(min_length=1)
-    brand_voice: str = Field(min_length=1)
-    mcp_workspace: str | None = None
-    nodes: list[NodeConfigInput] = Field(default_factory=list)
-
-
 class WorkflowEdge(BaseModel):
     from_node: str = Field(alias="from")
     to: str
@@ -193,6 +185,84 @@ class WorkflowTopology(BaseModel):
     edges: list[WorkflowEdge]
 
     model_config = ConfigDict(ser_json_by_alias=True)
+
+
+class WorkflowInputField(BaseModel):
+    key: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    default: str = ""
+    required: bool = False
+
+
+class WorkflowDefinitionNode(BaseModel):
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    persona: str = Field(min_length=1)
+    task: str = Field(min_length=1)
+    dependencies: list[str] = Field(default_factory=list)
+    input_keys: list[str] = Field(default_factory=list)
+    output_key: str = Field(min_length=1)
+    tools: list[str] = Field(default_factory=list)
+    model: str = "gpt-4o-mini"
+    execution_mode: str = Field(default="parallel", pattern="^(parallel|serial)$")
+    position: dict[str, float] | None = None
+
+
+class WorkflowDefinition(BaseModel):
+    name: str = Field(min_length=1)
+    nodes: list[WorkflowDefinitionNode] = Field(min_length=1)
+    edges: list[WorkflowEdge] = Field(default_factory=list)
+    input_schema: list[WorkflowInputField] = Field(default_factory=list)
+    final_output_key: str = Field(min_length=1)
+    default_mcp_workspace: str | None = None
+
+
+class WorkflowRunCreate(BaseModel):
+    workflow_id: str | None = None
+    template_id: str | None = None
+    inputs: dict[str, str] = Field(default_factory=dict)
+    product: str | None = None
+    target_audience: str | None = None
+    brand_voice: str | None = None
+    mcp_workspace: str | None = None
+    nodes: list[NodeConfigInput] = Field(default_factory=list)
+    definition: WorkflowDefinition | None = None
+
+    @model_validator(mode="after")
+    def _require_workflow_ref(self) -> "WorkflowRunCreate":
+        if not self.workflow_id and not self.template_id and self.definition is None:
+            raise ValueError("Provide workflow_id, template_id, or definition.")
+        return self
+
+
+class CustomWorkflowCreate(BaseModel):
+    name: str = Field(min_length=1)
+    description: str = ""
+    id: str | None = None
+    definition: WorkflowDefinition
+
+
+class CustomWorkflowUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    definition: WorkflowDefinition
+
+
+class CustomWorkflowFromTemplate(BaseModel):
+    name: str | None = None
+
+
+class WorkflowListItem(BaseModel):
+    id: str
+    name: str
+    description: str
+    source: str
+    final_output_key: str
+    input_schema: list[WorkflowInputField] = Field(default_factory=list)
+    topology: WorkflowTopology
+    definition: WorkflowDefinition | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 class WorkflowTemplateRead(BaseModel):
@@ -256,10 +326,12 @@ class WorkflowNodeRunRead(BaseModel):
 class WorkflowRunRead(BaseModel):
     id: int
     template_id: str
+    workflow_id: str | None = None
     product: str
     target_audience: str
     brand_voice: str
     mcp_workspace: str | None
+    inputs: dict[str, str] = Field(default_factory=dict)
     status: WorkflowRunStatus
     elapsed_seconds: float | None
     final_output_key: str | None
@@ -270,10 +342,46 @@ class WorkflowRunRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _hydrate_inputs(cls, value: object) -> object:
+        if isinstance(value, dict):
+            raw = value.get("inputs_json", "{}")
+            if isinstance(raw, str):
+                try:
+                    parsed = json.loads(raw) if raw else {}
+                except json.JSONDecodeError:
+                    parsed = {}
+                value = {**value, "inputs": parsed if isinstance(parsed, dict) else {}}
+            return value
+        raw = getattr(value, "inputs_json", None) or "{}"
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else {}
+        except json.JSONDecodeError:
+            parsed = {}
+        return {
+            "id": value.id,
+            "template_id": value.template_id,
+            "workflow_id": getattr(value, "workflow_id", None),
+            "product": value.product,
+            "target_audience": value.target_audience,
+            "brand_voice": value.brand_voice,
+            "mcp_workspace": value.mcp_workspace,
+            "inputs": parsed if isinstance(parsed, dict) else {},
+            "status": value.status,
+            "elapsed_seconds": value.elapsed_seconds,
+            "final_output_key": value.final_output_key,
+            "final_output_content": value.final_output_content,
+            "error_message": value.error_message,
+            "created_at": value.created_at,
+            "node_runs": value.node_runs,
+        }
+
 
 class WorkflowRunSummary(BaseModel):
     id: int
     template_id: str
+    workflow_id: str | None = None
     product: str
     status: WorkflowRunStatus
     elapsed_seconds: float | None

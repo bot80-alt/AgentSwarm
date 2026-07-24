@@ -190,6 +190,96 @@ async def _mock_evaluate_competition(
     }
 
 
+def _llm_mode() -> str:
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if api_key in PLACEHOLDER_KEYS:
+        return "mock"
+    return "openai"
+
+
+async def _mock_triage_issue(title: str, body: str) -> dict[str, Any]:
+    """Simulate triage: pass when body has enough detail / reproduction signals."""
+    await asyncio.sleep(0.2)
+    text = f"{title}\n{body}".strip().lower()
+    detail_signals = (
+        "steps to reproduce",
+        "reproduction",
+        "reproduce",
+        "expected",
+        "actual",
+        "requirement",
+        "acceptance criteria",
+        "1.",
+        "- ",
+    )
+    has_signal = any(signal in text for signal in detail_signals)
+    is_ready = has_signal and len(body.strip()) >= 80
+    if is_ready:
+        reason = (
+            "Mock triage approved: issue includes sufficient detail "
+            "(reproduction/requirements signals and adequate body length)."
+        )
+    else:
+        reason = (
+            "Mock triage rejected: issue lacks reproduction steps, explicit "
+            "requirements, or enough detail to launch a workflow run."
+        )
+    return {"is_ready": is_ready, "reason": reason}
+
+
+async def triage_issue(title: str, body: str) -> dict[str, Any]:
+    """
+    Pre-flight gate: decide whether a GitHub issue is ready for a DAG workflow run.
+
+    Returns ``{"is_ready": bool, "reason": str}``.
+    """
+    if _llm_mode() == "mock":
+        return await _mock_triage_issue(title, body)
+
+    client = _get_client()
+    if client is None:
+        return await _mock_triage_issue(title, body)
+
+    try:
+        response = await client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            temperature=0.0,
+            response_format={"type": "json_object"},
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a pre-flight triage gate for an agent swarm that runs "
+                        "DAG workflows from GitHub issues. Evaluate whether the issue "
+                        "contains sufficient details, reproduction steps, or explicit "
+                        "requirements to start work. Return valid JSON with keys: "
+                        "is_ready (boolean) and reason (string)."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Issue title:\n{title}\n\n"
+                        f"Issue body:\n{body or '(empty)'}\n\n"
+                        "Is this issue ready for an automated workflow run? "
+                        "Respond only with JSON."
+                    ),
+                },
+            ],
+        )
+        content = response.choices[0].message.content
+        if not content:
+            raise ValueError("OpenAI returned an empty triage result.")
+        parsed = json.loads(content)
+        is_ready = bool(parsed["is_ready"])
+        reason = str(parsed["reason"]).strip()
+        if not reason:
+            raise ValueError("Triage reason was empty.")
+        return {"is_ready": is_ready, "reason": reason}
+    except (OpenAIError, APIError, ValueError, KeyError, json.JSONDecodeError, TypeError):
+        return await _mock_triage_issue(title, body)
+
+
 async def evaluate_competition_submissions(
     prompt: str,
     success_criteria: str,

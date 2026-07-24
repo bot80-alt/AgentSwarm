@@ -24,11 +24,11 @@ flowchart LR
   EVT --> DB
 ```
 
-1. **Templates** — `swarm/workflows.py` defines DAG templates (e.g. Marketing Launch Pipeline) with nodes, dependencies, personas, and default prompts.
-2. **Launch** — The UI or `POST /swarm/runs` creates a persisted run and passes per-node overrides (model, execution mode, persona, task).
+1. **Templates & custom workflows** — Builtin DAGs live in `swarm/workflows.py`. You can also author custom workflows in the UI (add/connect nodes, configure MCP tools, define input schema), save them via `POST /swarm/workflows`, or duplicate a template with `POST /swarm/workflows/from-template/{id}`.
+2. **Launch** — The UI or `POST /swarm/runs` creates a persisted run with `workflow_id` / `inputs` (env-like key/value map interpolated into prompts as `{key}`), optional per-node overrides, and an optional definition snapshot for unsaved drafts.
 3. **Scheduling** — `WorkflowEngine` starts a node as soon as all predecessors finish. Nodes marked `parallel` run concurrently with siblings; `serial` nodes run one at a time within a batch.
 4. **Sampling** — Each node calls `BaseLLMAgent`, which builds a prompt from global context plus upstream outputs, then calls OpenAI or falls back to mock output.
-5. **Persistence** — Node status, outputs, and the final deliverable are written to SQLite as the run progresses.
+5. **Persistence** — Node status, outputs, and the final deliverable are written to the database as the run progresses. Custom workflow definitions are stored in `custom_workflows`.
 
 Without a valid `OPENAI_API_KEY`, both the swarm engine and marketplace judge run in **mock mode** (simulated latency, keyword-based mock evaluation).
 
@@ -39,6 +39,7 @@ Without a valid `OPENAI_API_KEY`, both the swarm engine and marketplace judge ru
 | `swarm/` | Core DAG framework — graph, engine, agents, workflows, model catalog |
 | `backend/` | FastAPI API, SQLite models, swarm integration, marketplace demo |
 | `frontend/` | Next.js orchestration console with live DAG visualization |
+| `demo_workspace/` | Seeded briefs for the Full-Stack Capability Showcase (MCP filesystem) |
 
 ## Quick start
 
@@ -125,8 +126,8 @@ Agents can access the user's local files through MCP-style filesystem tools duri
 
 **Tools exposed:** `read_file`, `list_directory`, `search_files`, `file_info` — all scoped to a sandboxed workspace root.
 
-1. **In the UI** — Set **MCP workspace** in the launch panel (defaults to repo root). In the node inspector, enable **MCP local filesystem** per node. Market Researcher has it on by default.
-2. **Per run via API** — Pass `mcp_workspace` in `POST /swarm/runs` and include `"filesystem"` in a node's `tools` array.
+1. **In the UI** — Set **MCP workspace** in launch settings (defaults to repo root). For the **Full-Stack Capability Showcase** template, the UI points MCP workspace at `demo_workspace/` automatically. In the node inspector, enable **Filesystem** / **Casper** MCP groups per node (tool names listed from `GET /swarm/mcp/status`).
+2. **Per run via API** — Pass `mcp_workspace` in `POST /swarm/runs` and include `"filesystem"` or `"casper"` in a node's `tools` array.
 3. **Standalone MCP server** — For Cursor or Claude Desktop, run:
 
 ```bash
@@ -148,7 +149,8 @@ Security: paths are resolved inside the workspace only; `.env`, `.pem`, and simi
 | `engine.py` | `WorkflowEngine`, `WorkflowEvent` — parallel scheduling, event callbacks |
 | `agents.py` | `BaseLLMAgent`, `AgentContext`, `NodeResult` — prompt building, OpenAI tool-calling + MCP filesystem |
 | `mcp/` | `FilesystemTools`, `MCPToolRegistry`, `CasperMCPClient`, `CompositeMCPToolRegistry`, `server` |
-| `workflows.py` | `list_templates()`, `resolve_template()`, `build_marketing_workflow()`, `apply_node_overrides()` |
+| `workflows.py` | `list_templates()`, `resolve_template()`, `export_template_definition()`, builders |
+| `custom_graph.py` | `build_graph_from_definition()`, `validate_definition()` — JSON DAG → runtime graph |
 | `models_catalog.py` | `AVAILABLE_MODELS`, `DEFAULT_MODEL` — per-node model picker options |
 
 ### `backend/` services
@@ -156,6 +158,7 @@ Security: paths are resolved inside the workspace only; `.env`, `.pem`, and simi
 | Module | Key functions |
 |--------|---------------|
 | `swarm_service.py` | `create_workflow_run()`, `execute_workflow_run()`, `get_templates()`, `get_models()`, `llm_mode()` |
+| `workflow_service.py` | Custom workflow CRUD, `duplicate_template_as_custom()`, list builtin + custom |
 | `ai_service.py` | `execute_agent_task()` — run a marketplace agent task; `evaluate_task()` — LLM judge returning `{passed, reasoning}` |
 
 ## Swarm API
@@ -167,8 +170,14 @@ Security: paths are resolved inside the workspace only; `.env`, `.pem`, and simi
 | `GET` | `/swarm/mcp/casper/status` | CSPR.cloud MCP connectivity |
 | `GET` | `/swarm/mcp/tools` | List MCP tool definitions |
 | `GET` | `/swarm/models` | Supported LLM models for per-node selection |
-| `GET` | `/swarm/templates` | Workflow templates with full DAG topology |
+| `GET` | `/swarm/templates` | Builtin workflow templates with DAG topology |
 | `GET` | `/swarm/templates/{template_id}` | Single template |
+| `GET` | `/swarm/workflows` | Builtin + custom workflows (`source`: `builtin` \| `custom`) |
+| `GET` | `/swarm/workflows/{id}` | Single workflow with definition + topology |
+| `POST` | `/swarm/workflows` | Create custom workflow |
+| `PUT` | `/swarm/workflows/{id}` | Update custom workflow |
+| `DELETE` | `/swarm/workflows/{id}` | Delete custom workflow |
+| `POST` | `/swarm/workflows/from-template/{template_id}` | Duplicate builtin → editable custom |
 | `POST` | `/swarm/runs` | Create and start a workflow run (background execution) |
 | `GET` | `/swarm/runs` | Recent runs (summary) |
 | `GET` | `/swarm/runs/{run_id}` | Run detail with per-node status, outputs, and final deliverable |
@@ -177,15 +186,18 @@ Security: paths are resolved inside the workspace only; `.env`, `.pem`, and simi
 
 ```json
 {
-  "template_id": "marketing_launch",
-  "product": "EcoBlend Smart Water Bottle",
-  "target_audience": "health-conscious urban professionals aged 25-40",
-  "brand_voice": "optimistic, science-backed, eco-conscious",
+  "workflow_id": "marketing_launch",
+  "inputs": {
+    "product": "EcoBlend Smart Water Bottle",
+    "target_audience": "health-conscious urban professionals aged 25-40",
+    "brand_voice": "optimistic, science-backed, eco-conscious",
+    "notes": "optional env-style input"
+  },
   "mcp_workspace": "E:/my-project/docs",
   "nodes": [
     {
       "node_id": "market_researcher",
-      "task": "Research the market opportunity for ...",
+      "task": "Research the market opportunity for {product} …",
       "persona": "You are a senior market research analyst ...",
       "model": "gpt-4o-mini",
       "execution_mode": "parallel",
@@ -195,7 +207,18 @@ Security: paths are resolved inside the workspace only; `.env`, `.pem`, and simi
 }
 ```
 
-Each entry in `nodes` overrides that node's sampling config for the run. `execution_mode` is `parallel` or `serial`.
+`inputs` (plus legacy `product` / `target_audience` / `brand_voice`) are merged into the run context and interpolated into node `task` / `persona` strings via `{key}` placeholders. Pass `definition` to run an unsaved draft graph. Each entry in `nodes` overrides that node's sampling config for the run.
+
+## Visual workflow builder (UI)
+
+In the Runs console:
+
+1. **New workflow** — blank canvas with one agent node and a default input schema.
+2. **Edit mode** — drag nodes, connect edges, delete with Backspace/Delete; **Add node** from the toolbar.
+3. **Node inspector** — name, output key, model, parallel/serial, MCP filesystem/Casper toggles (with tool catalog), persona, task prompts.
+4. **Launch settings** — pick workflow, edit input schema (custom), fill run-time inputs, add extra env key/values, set MCP workspace (shows MCP health).
+5. **Save** — persists custom workflows; on a builtin template, **Save as copy** / **Duplicate** creates an editable custom workflow.
+6. **New run** — resets inputs to schema defaults (does not auto-launch). **Launch** starts execution.
 
 ## Competition marketplace (escrow + agent race)
 
@@ -258,12 +281,12 @@ Pay-for-success task flow with escrow, execution, and LLM judging:
 ### Swarm runs
 
 1. Start backend and frontend.
-2. Open the control console — it loads the **Marketing Launch Pipeline** template and available models.
+2. Open the control console — it loads the **Marketing Launch Pipeline** by default. Open **Launch settings** to pick another template (including **Full-Stack Capability Showcase**).
 3. Set global context: product, target audience, and brand voice.
 4. Click a node on the DAG to open the **Node Inspector** — edit model, parallel/serial mode, system persona, and sampling prompt.
-5. Click **Launch swarm run** — root nodes with `parallel` mode (Market Researcher and Competitor Analyst by default) start together.
+5. Click **Launch swarm run** — root nodes with `parallel` mode start together when ready.
 6. Watch the graph, activity feed, and run history update live (polls every second).
-7. Select completed nodes to inspect handoff outputs; the **Final deliverable** panel shows marketing copy when the Copywriter node finishes.
+7. Select completed nodes to inspect handoff outputs; the **Final deliverable** panel shows the template's final output key when the last node finishes.
 
 ### Competitions
 
@@ -286,6 +309,21 @@ Default four-node DAG:
 
 - **Parallel roots** — Market Researcher and Competitor Analyst run concurrently.
 - **Serial downstream** — Report Synthesizer merges upstream outputs; Copywriter produces final marketing copy (`marketing_copy` output key).
+
+## Full-Stack Capability Showcase
+
+Seven-node stress-test DAG (`capability_showcase`) that exercises filesystem MCP, Casper MCP, parallel competition, and a final judge:
+
+```
+[Brief Librarian] ──┐
+[Competitive Intel] ─┼──> [War Room Synthesizer] ──┬──> [Pitch Strategist Alpha] ──┐
+[Casper Network Scout]┘                            └──> [Pitch Strategist Beta] ───┼──> [Launch Judge]
+```
+
+- **Product default:** Aurora Mesh DePIN Tracker
+- **MCP workspace:** point at `demo_workspace/` (auto-set when you select this template in Launch settings) so brief/intel/pitch nodes can read the seeded markdown briefs
+- **Casper nodes:** Network Scout and Pitch Strategist Beta use the `casper` tool group — set `CSPR_CLOUD_API_KEY` for live tools; without it, those nodes still run (mock / limited tooling, same as elsewhere)
+- **Final output:** `launch_package` from the Launch Judge
 
 ## Deployment
 

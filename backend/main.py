@@ -15,7 +15,16 @@ from competition_service import (
 )
 from cspr_service import get_cspr_status_async
 from database import Base, SessionLocal, engine, migrate_schema
-from models import Agent, Task, TaskStatus, Transaction, TransactionType, User, UserRole
+from models import (
+    Agent,
+    CustomWorkflow,
+    Task,
+    TaskStatus,
+    Transaction,
+    TransactionType,
+    User,
+    UserRole,
+)
 from schemas import (
     AgentRead,
     CompetitionCreate,
@@ -23,6 +32,9 @@ from schemas import (
     CompetitionEvaluateResponse,
     CompetitionRead,
     CSPRStatusRead,
+    CustomWorkflowCreate,
+    CustomWorkflowFromTemplate,
+    CustomWorkflowUpdate,
     EvaluationResponse,
     ExecutionResponse,
     MCPStatusRead,
@@ -33,6 +45,7 @@ from schemas import (
     TaskCreate,
     TaskDetail,
     TaskRead,
+    WorkflowListItem,
     WorkflowRunCreate,
     WorkflowRunRead,
     WorkflowRunSummary,
@@ -48,10 +61,22 @@ from swarm_service import (
     llm_mode,
     mcp_status,
 )
+from workflow_service import (
+    create_custom_workflow,
+    delete_custom_workflow,
+    duplicate_template_as_custom,
+    get_workflow,
+    is_builtin_workflow,
+    list_workflows,
+    update_custom_workflow,
+)
+from routers.webhooks import router as webhooks_router
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # Ensure ORM models (including CustomWorkflow) are registered before create_all.
+    _ = CustomWorkflow
     Base.metadata.create_all(bind=engine)
     migrate_schema()
     yield
@@ -71,6 +96,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(webhooks_router)
 
 
 def get_db():
@@ -164,6 +191,95 @@ def swarm_template(template_id: str) -> WorkflowTemplateRead:
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found.")
 
 
+@app.get("/swarm/workflows", response_model=list[WorkflowListItem])
+def swarm_workflows(db: Session = Depends(get_db)):
+    return [WorkflowListItem.model_validate(item) for item in list_workflows(db)]
+
+
+@app.get("/swarm/workflows/{workflow_id}", response_model=WorkflowListItem)
+def swarm_workflow(workflow_id: str, db: Session = Depends(get_db)):
+    item = get_workflow(db, workflow_id)
+    if item is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found.")
+    return WorkflowListItem.model_validate(item)
+
+
+@app.post("/swarm/workflows", response_model=WorkflowListItem, status_code=status.HTTP_201_CREATED)
+def create_swarm_workflow(payload: CustomWorkflowCreate, db: Session = Depends(get_db)):
+    try:
+        return WorkflowListItem.model_validate(
+            create_custom_workflow(
+                db,
+                {
+                    "id": payload.id,
+                    "name": payload.name,
+                    "description": payload.description,
+                    "definition": payload.definition.model_dump(by_alias=True),
+                },
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@app.put("/swarm/workflows/{workflow_id}", response_model=WorkflowListItem)
+def update_swarm_workflow(
+    workflow_id: str,
+    payload: CustomWorkflowUpdate,
+    db: Session = Depends(get_db),
+):
+    if is_builtin_workflow(workflow_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Builtin templates cannot be updated; duplicate them first.",
+        )
+    try:
+        body: dict = {"definition": payload.definition.model_dump(by_alias=True)}
+        if payload.name is not None:
+            body["name"] = payload.name
+        if payload.description is not None:
+            body["description"] = payload.description
+        return WorkflowListItem.model_validate(update_custom_workflow(db, workflow_id, body))
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@app.delete("/swarm/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_swarm_workflow(workflow_id: str, db: Session = Depends(get_db)):
+    if is_builtin_workflow(workflow_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Builtin templates cannot be deleted.",
+        )
+    try:
+        delete_custom_workflow(db, workflow_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.post(
+    "/swarm/workflows/from-template/{template_id}",
+    response_model=WorkflowListItem,
+    status_code=status.HTTP_201_CREATED,
+)
+def duplicate_swarm_template(
+    template_id: str,
+    payload: CustomWorkflowFromTemplate | None = None,
+    db: Session = Depends(get_db),
+):
+    try:
+        name = payload.name if payload else None
+        return WorkflowListItem.model_validate(
+            duplicate_template_as_custom(db, template_id, name=name)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
 @app.post("/swarm/runs", response_model=WorkflowRunRead, status_code=status.HTTP_201_CREATED)
 async def start_swarm_run(
     payload: WorkflowRunCreate,
@@ -171,17 +287,19 @@ async def start_swarm_run(
     db: Session = Depends(get_db),
 ):
     try:
-        run = create_workflow_run(
-            db,
-            {
-                "template_id": payload.template_id,
-                "product": payload.product,
-                "target_audience": payload.target_audience,
-                "brand_voice": payload.brand_voice,
-                "mcp_workspace": payload.mcp_workspace,
-                "nodes": [node.model_dump() for node in payload.nodes],
-            },
-        )
+        run_payload: dict = {
+            "workflow_id": payload.workflow_id,
+            "template_id": payload.template_id,
+            "inputs": payload.inputs,
+            "product": payload.product,
+            "target_audience": payload.target_audience,
+            "brand_voice": payload.brand_voice,
+            "mcp_workspace": payload.mcp_workspace,
+            "nodes": [node.model_dump() for node in payload.nodes],
+        }
+        if payload.definition is not None:
+            run_payload["definition"] = payload.definition.model_dump(by_alias=True)
+        run = create_workflow_run(db, run_payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

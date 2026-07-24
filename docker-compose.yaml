@@ -1,0 +1,26 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: E:\PythonVsme\agent_swarm\backend
+      dockerfile: Dockerfile
+    volumes:
+      - ./backend:/app
+      - ./swarm:/swarm
+      - ./mcp_config:/mcp_config
+      - ./demo_workspace:/demo_workspace
+    ports:
+      - "8000:8000"
+    working_dir: /app
+
+  frontend:
+    build:
+      context: E:\PythonVsme\agent_swarm\frontend
+      dockerfile: Dockerfile
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "3000:3000"
+    working_dir: /app

@@ -75,11 +75,18 @@ def migrate_schema() -> None:
 
     if "workflow_runs" in table_names:
         run_columns = {column["name"] for column in inspector.get_columns("workflow_runs")}
-        if "mcp_workspace" not in run_columns:
-            with engine.begin() as connection:
-                connection.execute(
-                    text("ALTER TABLE workflow_runs ADD COLUMN mcp_workspace TEXT")
-                )
+        run_additions = {
+            "mcp_workspace": "TEXT",
+            "workflow_id": "TEXT",
+            "inputs_json": "TEXT NOT NULL DEFAULT '{}'",
+            "definition_snapshot": "TEXT",
+        }
+        with engine.begin() as connection:
+            for column_name, ddl in run_additions.items():
+                if column_name not in run_columns:
+                    connection.execute(
+                        text(f"ALTER TABLE workflow_runs ADD COLUMN {column_name} {ddl}")
+                    )
 
     if "tasks" in table_names:
         task_columns = {column["name"] for column in inspector.get_columns("tasks")}

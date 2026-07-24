@@ -11,6 +11,7 @@ import { LaunchBar } from "@/components/panels/LaunchBar";
 import { LaunchConfigSheet } from "@/components/panels/LaunchConfigSheet";
 import { NodeInspectorSheet } from "@/components/panels/NodeInspectorSheet";
 import { OutputPanel } from "@/components/panels/OutputPanel";
+import { WorkflowToolbar } from "@/components/panels/WorkflowToolbar";
 import { CompetitionPanel } from "@/components/CompetitionPanel";
 import { useSwarmRun } from "@/hooks/useSwarmRun";
 
@@ -22,7 +23,7 @@ export default function HomePage() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
 
   const selectedTopologyNode =
-    swarm.template?.topology.nodes.find((node) => node.id === swarm.selectedNodeId) ?? null;
+    swarm.topology?.nodes.find((node) => node.id === swarm.selectedNodeId) ?? null;
   const selectedConfig = swarm.selectedNodeId ? swarm.nodeConfigs[swarm.selectedNodeId] ?? null : null;
   const selectedRunNode =
     swarm.activeRun?.node_runs.find((node) => node.node_id === swarm.selectedNodeId) ?? null;
@@ -64,20 +65,44 @@ export default function HomePage() {
             activeRunId={swarm.activeRun?.id ?? null}
             isLoading={swarm.isHistoryLoading}
             collapsed={sidebarCollapsed}
+            disabled={swarm.isRunLocked || swarm.isLaunching}
             onSelectRun={swarm.handleSelectRun}
             onNewRun={swarm.handleNewRun}
+            onNewWorkflow={() => void swarm.handleNewWorkflow()}
           />
 
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="relative min-h-0 flex-1">
-              {swarm.template ? (
-                <WorkflowCanvas
-                  topology={swarm.template.topology}
-                  nodeStatus={swarm.nodeStatus}
-                  nodeMeta={swarm.nodeMeta}
-                  selectedNodeId={swarm.selectedNodeId}
-                  onSelectNode={handleSelectNode}
-                />
+              {swarm.topology ? (
+                <>
+                  <WorkflowToolbar
+                    workflowName={swarm.definition?.name ?? swarm.workflow?.name ?? ""}
+                    onNameChange={swarm.setDefinitionName}
+                    dirty={swarm.dirty}
+                    isBuiltin={swarm.isBuiltin}
+                    isSaving={swarm.isSaving}
+                    disabled={swarm.isRunLocked || swarm.isLaunching}
+                    editMode={swarm.editMode}
+                    onEditModeChange={swarm.setEditMode}
+                    onSave={() => void swarm.handleSaveWorkflow()}
+                    onNewWorkflow={() => void swarm.handleNewWorkflow()}
+                    onAddNode={swarm.addAgentNode}
+                    onDuplicate={
+                      swarm.workflow
+                        ? () => void swarm.handleDuplicateFromTemplate(swarm.workflow!.id)
+                        : undefined
+                    }
+                  />
+                  <WorkflowCanvas
+                    topology={swarm.topology}
+                    nodeStatus={swarm.nodeStatus}
+                    nodeMeta={swarm.nodeMeta}
+                    selectedNodeId={swarm.selectedNodeId}
+                    onSelectNode={handleSelectNode}
+                    mode={swarm.canvasMode}
+                    onTopologyChange={swarm.handleTopologyChange}
+                  />
+                </>
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
                   Loading workflow…
@@ -113,15 +138,24 @@ export default function HomePage() {
       <LaunchConfigSheet
         open={configOpen}
         onOpenChange={setConfigOpen}
-        template={swarm.template}
-        targetAudience={swarm.targetAudience}
-        brandVoice={swarm.brandVoice}
+        workflows={swarm.workflows}
+        workflow={swarm.workflow}
+        inputSchema={swarm.inputSchema}
+        inputs={swarm.inputs}
+        envVars={swarm.envVars}
+        finalOutputKey={swarm.finalOutputKey}
         mcpWorkspace={swarm.mcpWorkspace}
         health={swarm.health}
+        mcpStatus={swarm.mcpStatus}
         disabled={swarm.isRunLocked}
-        onTargetAudienceChange={swarm.setTargetAudience}
-        onBrandVoiceChange={swarm.setBrandVoice}
+        editSchemaEnabled={!swarm.isBuiltin || swarm.editMode}
+        onWorkflowChange={swarm.selectWorkflow}
+        onInputChange={swarm.setInputValue}
+        onEnvVarsChange={swarm.setEnvVars}
+        onInputSchemaChange={swarm.setInputSchema}
+        onFinalOutputKeyChange={swarm.setFinalOutputKey}
         onMcpWorkspaceChange={swarm.setMcpWorkspace}
+        onDuplicateTemplate={(id) => void swarm.handleDuplicateFromTemplate(id)}
       />
 
       <NodeInspectorSheet
@@ -131,7 +165,9 @@ export default function HomePage() {
         config={selectedConfig}
         runNode={selectedRunNode}
         models={swarm.models}
+        mcpStatus={swarm.mcpStatus}
         disabled={swarm.isRunLocked}
+        editEnabled={swarm.editMode || !swarm.isBuiltin}
         onChange={swarm.handleNodeConfigChange}
         onResetNodes={swarm.handleResetNodes}
       />

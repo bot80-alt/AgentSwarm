@@ -9,12 +9,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from swarm.agents import AgentContext, BaseLLMAgent, NodeResult
-from swarm.graph import Node, WorkflowGraph
+from swarm.graph import Node, NodeState, WorkflowGraph
 
 WorkflowEventType = Literal[
     "workflow_started",
     "batch_started",
     "node_finished",
+    "node_skipped",
     "workflow_completed",
     "workflow_failed",
 ]
@@ -31,6 +32,7 @@ class WorkflowEvent:
     result: NodeResult | None = None
     elapsed_seconds: float | None = None
     error: str | None = None
+    reason: str | None = None
 
 
 @dataclass
@@ -40,6 +42,7 @@ class WorkflowRunResult:
     graph_name: str
     node_results: dict[str, NodeResult] = field(default_factory=dict)
     outputs_by_key: dict[str, NodeResult] = field(default_factory=dict)
+    node_states: dict[str, NodeState] = field(default_factory=dict)
     elapsed_seconds: float = 0.0
 
 
@@ -49,6 +52,7 @@ class WorkflowEngine:
 
     Nodes start the moment all predecessor outputs are available — not only
     at fixed topological layers — so independent branches run concurrently.
+    Rejected or skipped upstream nodes short-circuit their dependents.
     """
 
     def __init__(self, agent: BaseLLMAgent | None = None) -> None:
@@ -66,6 +70,9 @@ class WorkflowEngine:
         shared_context = dict(global_context or {})
 
         completed: dict[str, NodeResult] = {}
+        node_states: dict[str, NodeState] = {
+            node_id: NodeState.PENDING for node_id in graph.node_ids
+        }
         in_flight: dict[str, asyncio.Task[NodeResult]] = {}
         pending: set[str] = set(graph.node_ids)
         completion_lock = asyncio.Lock()
@@ -82,7 +89,35 @@ class WorkflowEngine:
 
         async def launch_ready_nodes() -> None:
             async with completion_lock:
-                ready = self._ready_nodes(graph, pending, completed, in_flight)
+                ready, newly_skipped = self._get_runnable_nodes(
+                    graph, pending, node_states, in_flight
+                )
+                for skipped_id in newly_skipped:
+                    node = graph.get_node(skipped_id)
+                    skip_reason = (
+                        "Skipped because an upstream dependency was rejected or skipped."
+                    )
+                    skip_result = NodeResult(
+                        node_id=node.id,
+                        node_name=node.name,
+                        output_key=node.output_key,
+                        content="",
+                        continue_workflow=False,
+                        reason=skip_reason,
+                    )
+                    completed[skipped_id] = skip_result
+                    if not quiet:
+                        print(f"[NODE SKIPPED] {node.name} — {skip_reason}")
+                    await emit(
+                        WorkflowEvent(
+                            type="node_skipped",
+                            graph_name=graph.name,
+                            node_id=skipped_id,
+                            result=skip_result,
+                            reason=skip_reason,
+                        )
+                    )
+
                 if not ready:
                     return
 
@@ -107,17 +142,24 @@ class WorkflowEngine:
 
                 for node_id in to_launch:
                     pending.discard(node_id)
+                    node_states[node_id] = NodeState.RUNNING
                     node = graph.get_node(node_id)
                     upstream = self._collect_upstream(node, completed)
                     in_flight[node_id] = asyncio.create_task(
-                        self._execute_node(node, upstream, shared_context),
+                        self._execute_node(node, upstream, shared_context, node_states),
                         name=f"node:{node_id}",
                     )
 
         try:
             await launch_ready_nodes()
 
-            while in_flight:
+            while in_flight or pending:
+                if not in_flight:
+                    # Pending nodes may still need cascade-skip after a rejection.
+                    await launch_ready_nodes()
+                    if not in_flight:
+                        break
+
                 done, _ = await asyncio.wait(
                     in_flight.values(),
                     return_when=asyncio.FIRST_COMPLETED,
@@ -128,9 +170,11 @@ class WorkflowEngine:
                     completed[node_id] = result
                     del in_flight[node_id]
                     if not quiet:
+                        state_label = node_states[node_id].value
                         print(
                             f"[NODE FINISH] {result.node_name} "
-                            f"(output_key={result.output_key!r}, mock={result.used_mock})"
+                            f"(state={state_label}, output_key={result.output_key!r}, "
+                            f"mock={result.used_mock})"
                         )
                     await emit(
                         WorkflowEvent(
@@ -138,6 +182,7 @@ class WorkflowEngine:
                             graph_name=graph.name,
                             node_id=node_id,
                             result=result,
+                            reason=result.reason or None,
                         )
                     )
 
@@ -153,7 +198,11 @@ class WorkflowEngine:
             raise
 
         elapsed = time.perf_counter() - started_at
-        outputs_by_key = {result.output_key: result for result in completed.values()}
+        outputs_by_key = {
+            result.output_key: result
+            for node_id, result in completed.items()
+            if node_states.get(node_id) == NodeState.COMPLETED
+        }
 
         if not quiet:
             print(f"\n[WORKFLOW COMPLETE] '{graph.name}' in {elapsed:.2f}s")
@@ -163,6 +212,7 @@ class WorkflowEngine:
             graph_name=graph.name,
             node_results=completed,
             outputs_by_key=outputs_by_key,
+            node_states=dict(node_states),
             elapsed_seconds=elapsed,
         )
         await emit(
@@ -174,20 +224,46 @@ class WorkflowEngine:
         )
         return run_result
 
-    def _ready_nodes(
+    def _get_runnable_nodes(
         self,
         graph: WorkflowGraph,
         pending: set[str],
-        completed: dict[str, NodeResult],
+        node_states: dict[str, NodeState],
         in_flight: dict[str, asyncio.Task[NodeResult]],
-    ) -> list[str]:
+    ) -> tuple[list[str], list[str]]:
+        """
+        Return (ready_node_ids, newly_skipped_node_ids).
+
+        Any pending node with a REJECTED or SKIPPED dependency is marked SKIPPED
+        (cascading until stable). Nodes whose dependencies are all COMPLETED are ready.
+        """
+        newly_skipped: list[str] = []
+        changed = True
+        while changed:
+            changed = False
+            for node_id in list(pending):
+                if node_id in in_flight:
+                    continue
+                deps = graph.get_node(node_id).dependencies
+                if any(
+                    node_states[dep] in (NodeState.REJECTED, NodeState.SKIPPED)
+                    for dep in deps
+                ):
+                    node_states[node_id] = NodeState.SKIPPED
+                    pending.discard(node_id)
+                    newly_skipped.append(node_id)
+                    changed = True
+
         ready = [
             node_id
             for node_id in pending
             if node_id not in in_flight
-            and all(dep in completed for dep in graph.get_node(node_id).dependencies)
+            and all(
+                node_states[dep] == NodeState.COMPLETED
+                for dep in graph.get_node(node_id).dependencies
+            )
         ]
-        return sorted(ready, key=lambda node_id: graph.get_node(node_id).name)
+        return sorted(ready, key=lambda node_id: graph.get_node(node_id).name), newly_skipped
 
     def _nodes_to_launch(
         self,
@@ -230,6 +306,7 @@ class WorkflowEngine:
         node: Node,
         upstream: dict[str, Any],
         global_context: dict[str, Any],
+        node_states: dict[str, NodeState],
     ) -> NodeResult:
         context = AgentContext(
             node_id=node.id,
@@ -242,7 +319,12 @@ class WorkflowEngine:
             model=node.model,
             mcp_workspace=global_context.get("mcp_workspace"),
         )
-        return await self.agent.run(context, output_key=node.output_key, model=node.model)
+        result = await self.agent.run(context, output_key=node.output_key, model=node.model)
+        if not result.continue_workflow:
+            node_states[node.id] = NodeState.REJECTED
+        else:
+            node_states[node.id] = NodeState.COMPLETED
+        return result
 
     def _task_node_id(
         self,

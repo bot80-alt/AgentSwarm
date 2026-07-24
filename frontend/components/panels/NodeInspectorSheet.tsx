@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -20,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type {
   EditableNodeConfig,
   ExecutionMode,
+  MCPStatus,
   ModelOption,
   WorkflowNodeRun,
   WorkflowNodeTopology,
@@ -34,7 +36,9 @@ type NodeInspectorSheetProps = {
   config: EditableNodeConfig | null;
   runNode: WorkflowNodeRun | null;
   models: ModelOption[];
+  mcpStatus?: MCPStatus | null;
   disabled?: boolean;
+  editEnabled?: boolean;
   onChange: (nodeId: string, patch: Partial<EditableNodeConfig>) => void;
   onResetNodes?: () => void;
 };
@@ -46,7 +50,9 @@ export function NodeInspectorSheet({
   config,
   runNode,
   models,
+  mcpStatus,
   disabled,
+  editEnabled = true,
   onChange,
   onResetNodes,
 }: NodeInspectorSheetProps) {
@@ -63,23 +69,50 @@ export function NodeInspectorSheet({
     );
   }
 
+  const locked = disabled || !editEnabled;
   const hasFilesystem = config.tools.includes("filesystem");
   const hasCasper = config.tools.includes("casper");
+  const fsTools = mcpStatus?.tools.filter((t) => t.group === "filesystem") ?? [];
+  const casperTools = mcpStatus?.tools.filter((t) => t.group === "casper") ?? [];
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="overflow-y-auto sm:max-w-md">
         <SheetHeader>
-          <SheetTitle>{node.name}</SheetTitle>
-          <SheetDescription>Configure model, execution mode, and prompt for {node.id}.</SheetDescription>
+          <SheetTitle>{config.name || node.name}</SheetTitle>
+          <SheetDescription>
+            Configure features for <code className="text-xs">{node.id}</code>. Use {"{input_key}"} in
+            prompts for run-time inputs.
+          </SheetDescription>
         </SheetHeader>
 
         <div className="mt-6 space-y-4">
           <div className="space-y-2">
+            <Label htmlFor="node-name">Display name</Label>
+            <Input
+              id="node-name"
+              value={config.name}
+              disabled={locked}
+              onChange={(e) => onChange(node.id, { name: e.target.value })}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="output-key">Output key</Label>
+            <Input
+              id="output-key"
+              value={config.output_key}
+              disabled={locked}
+              onChange={(e) => onChange(node.id, { output_key: e.target.value })}
+            />
+            <p className="text-xs text-muted-foreground">Downstream nodes read this key from context.</p>
+          </div>
+
+          <div className="space-y-2">
             <Label>Model</Label>
             <Select
               value={config.model}
-              disabled={disabled}
+              disabled={locked}
               onValueChange={(value) => onChange(node.id, { model: value })}
             >
               <SelectTrigger>
@@ -104,7 +137,7 @@ export function NodeInspectorSheet({
                   type="button"
                   variant={config.execution_mode === mode ? "default" : "outline"}
                   size="sm"
-                  disabled={disabled}
+                  disabled={locked}
                   onClick={() => onChange(node.id, { execution_mode: mode })}
                   className="capitalize"
                 >
@@ -115,11 +148,12 @@ export function NodeInspectorSheet({
           </div>
 
           <div className="space-y-2">
+            <Label>MCP integrations</Label>
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
                 checked={hasFilesystem}
-                disabled={disabled}
+                disabled={locked}
                 onChange={(e) => {
                   const tools = e.target.checked
                     ? [...new Set([...config.tools, "filesystem"])]
@@ -128,13 +162,25 @@ export function NodeInspectorSheet({
                 }}
                 className="rounded border-border"
               />
-              MCP local filesystem
+              Filesystem
+              {mcpStatus && (
+                <span className="text-xs text-muted-foreground">
+                  ({mcpStatus.enabled ? "on" : "off"})
+                </span>
+              )}
             </label>
+            {hasFilesystem && fsTools.length > 0 && (
+              <ul className="ml-6 list-disc text-xs text-muted-foreground">
+                {fsTools.map((tool) => (
+                  <li key={tool.name}>{tool.name}</li>
+                ))}
+              </ul>
+            )}
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
                 checked={hasCasper}
-                disabled={disabled}
+                disabled={locked}
                 onChange={(e) => {
                   const tools = e.target.checked
                     ? [...new Set([...config.tools, "casper"])]
@@ -143,8 +189,15 @@ export function NodeInspectorSheet({
                 }}
                 className="rounded border-border"
               />
-              Casper MCP tools
+              Casper
             </label>
+            {hasCasper && casperTools.length > 0 && (
+              <ul className="ml-6 list-disc text-xs text-muted-foreground">
+                {casperTools.map((tool) => (
+                  <li key={tool.name}>{tool.name}</li>
+                ))}
+              </ul>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -152,7 +205,7 @@ export function NodeInspectorSheet({
             <Textarea
               id="persona"
               value={config.persona}
-              disabled={disabled}
+              disabled={locked}
               onChange={(e) => onChange(node.id, { persona: e.target.value })}
               rows={2}
             />
@@ -163,21 +216,21 @@ export function NodeInspectorSheet({
             <Textarea
               id="task"
               value={config.task}
-              disabled={disabled}
+              disabled={locked}
               onChange={(e) => onChange(node.id, { task: e.target.value })}
               rows={5}
             />
           </div>
 
-          {!disabled && onResetNodes && (
+          {!locked && onResetNodes && (
             <Button variant="outline" size="sm" onClick={onResetNodes}>
-              Reset all nodes to defaults
+              Reset all nodes to saved defaults
             </Button>
           )}
 
           <OutputPanel
             title="Node output"
-            subtitle={runNode?.node_name ?? node.name}
+            subtitle={runNode?.node_name ?? config.name}
             content={runNode?.content}
             emptyMessage="Output appears when this node completes."
           />

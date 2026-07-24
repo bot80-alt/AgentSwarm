@@ -20,8 +20,10 @@ type RunSidebarProps = {
   activeRunId: number | null;
   isLoading: boolean;
   collapsed: boolean;
+  disabled?: boolean;
   onSelectRun: (runId: number) => void;
   onNewRun: () => void;
+  onNewWorkflow?: () => void;
 };
 
 function statusVariant(status: WorkflowRunStatus) {
@@ -53,8 +55,10 @@ export function RunSidebar({
   activeRunId,
   isLoading,
   collapsed,
+  disabled,
   onSelectRun,
   onNewRun,
+  onNewWorkflow,
 }: RunSidebarProps) {
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const isResizing = useRef(false);
@@ -118,11 +122,29 @@ export function RunSidebar({
       className="relative flex shrink-0 flex-col border-r border-border bg-card"
       style={{ width }}
     >
-      <div className="p-3">
-        <Button variant="outline" className="w-full justify-start gap-2" size="sm" onClick={onNewRun}>
+      <div className="space-y-2 p-3">
+        <Button
+          variant="outline"
+          className="w-full justify-start gap-2"
+          size="sm"
+          onClick={onNewRun}
+          disabled={disabled}
+        >
           <Plus className="h-4 w-4" />
           New run
         </Button>
+        {onNewWorkflow && (
+          <Button
+            variant="secondary"
+            className="w-full justify-start gap-2"
+            size="sm"
+            onClick={onNewWorkflow}
+            disabled={disabled}
+          >
+            <Plus className="h-4 w-4" />
+            New workflow
+          </Button>
+        )}
       </div>
       <Separator />
       <ScrollArea className="flex-1">

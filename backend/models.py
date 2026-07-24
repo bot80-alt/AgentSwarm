@@ -38,6 +38,8 @@ class WorkflowNodeStatus(str, Enum):
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+    REJECTED = "rejected"
+    SKIPPED = "skipped"
 
 
 class User(Base):
@@ -160,14 +162,32 @@ class Transaction(Base):
     task: Mapped[Task] = relationship("Task", back_populates="transactions")
 
 
+class CustomWorkflow(Base):
+    __tablename__ = "custom_workflows"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    definition: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[object] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     template_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    workflow_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
     product: Mapped[str] = mapped_column(Text, nullable=False)
     target_audience: Mapped[str] = mapped_column(Text, nullable=False)
     brand_voice: Mapped[str] = mapped_column(Text, nullable=False)
+    inputs_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    definition_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
     mcp_workspace: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[WorkflowRunStatus] = mapped_column(
         SQLEnum(WorkflowRunStatus),

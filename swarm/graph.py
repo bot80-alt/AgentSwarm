@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 from collections import deque
+from enum import Enum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 ExecutionMode = Literal["parallel", "serial"]
+
+
+class NodeState(str, Enum):
+    """Runtime lifecycle state for a node within the workflow engine."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    REJECTED = "rejected"
+    SKIPPED = "skipped"
 
 
 class Node(BaseModel):

@@ -51,6 +51,8 @@ class NodeResult(BaseModel):
     structured: dict[str, Any] = Field(default_factory=dict)
     model: str = "mock"
     used_mock: bool = True
+    continue_workflow: bool = True
+    reason: str = ""
 
 
 def _get_openai_client() -> AsyncOpenAI | None:
